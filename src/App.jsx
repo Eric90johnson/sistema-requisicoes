@@ -151,7 +151,30 @@ function App() {
         colunasRequisicoes += ', lista_itens';
       }
 
-      const { data: reqData } = await supabase.from('requisicoes').select(colunasRequisicoes).order('timestamp_criacao', { ascending: false }).limit(100);
+      // 🚀 CORREÇÃO: duas consultas em paralelo, sem sobreposição de registros.
+      //  A) TODAS as requisições em andamento (qualquer status que não seja Concluída/Cancelada),
+      //     sem limite de idade -> o painel nunca mais "perde" uma requisição ativa antiga.
+      //  B) Apenas as 100 concluídas/canceladas mais recentes (mantém a economia de Egress
+      //     e continua alimentando ranking/histórico recente como antes).
+      const [resAtivas, resFinalizadas] = await Promise.all([
+        supabase
+          .from('requisicoes')
+          .select(colunasRequisicoes)
+          .not('status', 'in', '("Concluída","Cancelada")')
+          .order('timestamp_criacao', { ascending: false }),
+        supabase
+          .from('requisicoes')
+          .select(colunasRequisicoes)
+          .in('status', ['Concluída', 'Cancelada'])
+          .order('timestamp_criacao', { ascending: false })
+          .limit(100)
+      ]);
+
+      // Só atualiza a tela se a consulta das ativas deu certo (evita "sumir" tudo numa falha de rede)
+      const reqData = resAtivas.error
+        ? null
+        : [...(resAtivas.data || []), ...(resFinalizadas.data || [])]
+            .sort((a, b) => (b.timestamp_criacao || 0) - (a.timestamp_criacao || 0));
       
       if (reqData) {
         const reqsFormatadas = reqData.map(r => {
